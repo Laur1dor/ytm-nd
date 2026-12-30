@@ -1,0 +1,9 @@
+**
+!Dockerfile
+!Cargo.toml
+!Cargo.lock
+!src/
+!src/**/*.rs
+!src/*.rs
+!src/bin/
+!src/bin/*.rs

@@ -1,0 +1,35 @@
+[Unit]
+Description=Playlist and local library synchronisation
+Wants=network-online.target
+After=network-online.target ytm-egress.service
+StartLimitIntervalSec=300
+StartLimitBurst=8
+
+[Service]
+Type=simple
+RuntimeDirectory=ytm-sync
+RuntimeDirectoryMode=0700
+EnvironmentFile=/etc/ytm-sync/service.env
+ExecStart=/usr/local/bin/ytm-sync --daemon
+Restart=on-failure
+RestartSec=20
+TimeoutStopSec=30
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+MemoryHigh=72M
+MemoryMax=128M
+TasksMax=32
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/ytm-sync/data -/mnt/Music
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

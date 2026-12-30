@@ -1,0 +1,10 @@
+# Optional override, ONLY with navidrome.compose.yaml at the same pinned revision.
+services:
+  navidrome:
+    volumes:
+      - type: bind
+        source: /opt/navidrome-local/0.66.0-pages3/navidrome
+        target: /app/navidrome
+        read_only: true
+        bind:
+          create_host_path: false

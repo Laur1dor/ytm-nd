@@ -1,0 +1,427 @@
+diff --git a/ui/src/album/AlbumSongs.jsx b/ui/src/album/AlbumSongs.jsx
+index 8a7fd2a..10d3a9d 100644
+--- a/ui/src/album/AlbumSongs.jsx
++++ b/ui/src/album/AlbumSongs.jsx
+@@ -1,17 +1,19 @@
+-import React, { useMemo } from 'react'
++import React, { useMemo, useRef, useState } from 'react'
++import Pagination from '@material-ui/lab/Pagination'
+ import {
+   BulkActionsToolbar,
+   FunctionField,
+   ListToolbar,
+   NumberField,
+   TextField,
+   useListContext,
++  useTranslate,
+   useVersion,
+ } from 'react-admin'
+ import clsx from 'clsx'
+ import { useDispatch } from 'react-redux'
+-import { Card, useMediaQuery } from '@material-ui/core'
++import { Card, Input, useMediaQuery } from '@material-ui/core'
+ import { makeStyles } from '@material-ui/core/styles'
+ import FavoriteBorderIcon from '@material-ui/icons/FavoriteBorder'
+ import { playTracks } from '../actions'
+ import {
+@@ -34,9 +36,17 @@ import ExpandInfoDialog from '../dialogs/ExpandInfoDialog'
+ import { removeAlbumCommentsFromSongs } from './utils.js'
+
+ const useStyles = makeStyles(
+   (theme) => ({
+-    root: {},
++    pager: {
++      display: 'flex',
++      justifyContent: 'center',
++      alignItems: 'center',
++      gap: theme.spacing(1),
++      padding: theme.spacing(1, 0),
++      flexWrap: 'wrap',
++      scrollMarginTop: `${theme.spacing(10)}px`,
++    },
+     main: {
+       display: 'flex',
+     },
+     content: {
+@@ -86,14 +96,68 @@ const useStyles = makeStyles(
+   }),
+   { name: 'RaList' },
+ )
+
++const pageSize = 50
++
+ const AlbumSongs = (props) => {
+-  const { data, ids } = props
++  const { data, ids = [] } = props
+   const isDesktop = useMediaQuery((theme) => theme.breakpoints.up('md'))
+   const classes = useStyles({ isDesktop })
+   const dispatch = useDispatch()
+   const version = useVersion()
++  const translate = useTranslate()
++  const top = useRef(null)
++  const [requested, setRequested] = useState(1)
++  const [query, setQuery] = useState('')
++
++  // Keep the entire album for playback, shuffle and the toolbar. Only limit
++  // the rendered rows. Disc actions keep the original unsplit disc groups.
++  const paginate =
++    ids.length > 100 &&
++    ids.every(
++      (id) =>
++        data[id] &&
++        !data[id].discSubtitle &&
++        data[id].discNumber === data[ids[0]].discNumber,
++    )
++  const term = query.trim().toLocaleLowerCase()
++  const matches =
++    paginate && term
++      ? ids.filter((id) => {
++          const { artist, title, trackNumber } = data[id]
++          return [artist, title, trackNumber]
++            .join(' ')
++            .toLocaleLowerCase()
++            .includes(term)
++        })
++      : ids
++  const count = Math.ceil(matches.length / pageSize)
++  const page = Math.max(1, Math.min(requested, count))
++  const first = (page - 1) * pageSize
++  const rows = paginate ? matches.slice(first, first + pageSize) : ids
++  const pager = paginate && count > 0 && (
++    <>
++      <small>
++        {translate('ra.navigation.page_range_info', {
++          offsetBegin: first + 1,
++          offsetEnd: first + rows.length,
++          total: matches.length,
++        })}
++      </small>
++      <Pagination
++        color="primary"
++        size="small"
++        count={count}
++        page={page}
++        siblingCount={isDesktop ? 1 : 0}
++        onChange={(_, to) => {
++          setRequested(to)
++          top.current?.scrollIntoView?.({ block: 'start' })
++        }}
++      />
++    </>
++  )
+   useResourceRefresh('song', 'album')
+
+   const toggleableFields = useMemo(() => {
+     return {
+@@ -183,11 +247,27 @@ const AlbumSongs = (props) => {
+         >
+           <BulkActionsToolbar {...props} label={bulkActionsLabel}>
+             <SongBulkActions />
+           </BulkActionsToolbar>
++          {paginate && (
++            <div ref={top} className={classes.pager}>
++              <Input
++                type="search"
++                value={query}
++                placeholder={translate('ra.action.search')}
++                inputProps={{ 'aria-label': translate('ra.action.search') }}
++                onChange={(event) => {
++                  setQuery(event.target.value)
++                  setRequested(1)
++                }}
++              />
++              {pager || <span>{translate('ra.navigation.no_results')}</span>}
++            </div>
++          )}
+           <SongDatagrid
+             rowClick={(id) => dispatch(playTracks(data, ids, id))}
+             {...props}
++            ids={rows}
+             hasBulkActions={true}
+             showDiscSubtitles={true}
+             contextAlwaysVisible={!isDesktop}
+             classes={{ row: classes.row }}
+@@ -206,8 +286,11 @@ const AlbumSongs = (props) => {
+                 )
+               }
+             />
+           </SongDatagrid>
++          {count > 1 && paginate && (
++            <div className={classes.pager}>{pager}</div>
++          )}
+         </Card>
+       </div>
+       <ExpandInfoDialog content={<SongInfo />} />
+     </>
+@@ -216,8 +299,14 @@ const AlbumSongs = (props) => {
+
+ const SanitizedAlbumSongs = (props) => {
+   removeAlbumCommentsFromSongs(props)
+   const { loaded, loading, total, ...rest } = useListContext(props)
+-  return <>{loaded && <AlbumSongs {...rest} actions={props.actions} />}</>
++  return (
++    <>
++      {loaded && (
++        <AlbumSongs key={props.album?.id} {...rest} actions={props.actions} />
++      )}
++    </>
++  )
+ }
+
+ export default SanitizedAlbumSongs
+diff --git a/ui/src/album/AlbumSongs.pages.test.jsx b/ui/src/album/AlbumSongs.pages.test.jsx
+new file mode 100644
+index 0000000..222ffdf
+--- /dev/null
++++ b/ui/src/album/AlbumSongs.pages.test.jsx
+@@ -0,0 +1,109 @@
++import React from 'react'
++import { fireEvent, render, screen } from '@testing-library/react'
++import { createTheme, ThemeProvider } from '@material-ui/core/styles'
++import { describe, expect, it, vi } from 'vitest'
++import AlbumSongs from './AlbumSongs'
++
++const dispatch = vi.hoisted(() => vi.fn())
++vi.mock('react-redux', () => ({ useDispatch: () => dispatch }))
++vi.mock('../actions', () => ({
++  playTracks: (data, ids, id) => ({ data, ids, id }),
++}))
++vi.mock('../dialogs/ExpandInfoDialog', () => ({ default: () => null }))
++vi.mock('react-admin', () => ({
++  useVersion: () => 1,
++  useListContext: (p) => p,
++  useTranslate: () => (key, args) => (args ? JSON.stringify(args) : key),
++  BulkActionsToolbar: () => null,
++  ListToolbar: ({ ids }) => <span>toolbar {ids.length}</span>,
++  FunctionField: () => null,
++  NumberField: () => null,
++  TextField: () => null,
++}))
++vi.mock('../common', () => ({
++  ArtistLinkField: () => null,
++  DateField: () => null,
++  DurationField: () => null,
++  QualityInfo: () => null,
++  RatingField: () => null,
++  SizeField: () => null,
++  SongBulkActions: () => null,
++  SongContextMenu: () => null,
++  SongInfo: () => null,
++  SongTitleField: () => null,
++  useSelectedFields: () => [],
++  useResourceRefresh: () => {},
++  SongDatagrid: ({ ids, rowClick }) => (
++    <button onClick={() => rowClick(ids[0])}>
++      rows {ids.length} first {ids[0]} last {ids[ids.length - 1]}
++    </button>
++  ),
++}))
++
++const album = (n, disc2 = false, name = 'a') => {
++  const ids = Array.from({ length: n }, (_, i) => String(i + 1))
++  const data = Object.fromEntries(
++    ids.map((id) => [
++      id,
++      {
++        id,
++        title: id === '654' ? 'Unique Title' : 'Song',
++        artist: id === '654' ? 'A Composer' : 'Band',
++        trackNumber: id,
++        discNumber: disc2 && id === String(n) ? 2 : 1,
++      },
++    ]),
++  )
++  const view = (
++    <ThemeProvider theme={createTheme()}>
++      <AlbumSongs
++        album={{ id: name }}
++        data={data}
++        ids={ids}
++        selectedIds={[]}
++        loaded
++      />
++    </ThemeProvider>
++  )
++  return { view, data, ids }
++}
++
++describe('Large album rows', () => {
++  it('only slices the rendered rows, keeping the complete queue and clicked ID', () => {
++    const { view, data, ids } = album(832)
++    const { rerender } = render(view)
++    expect(screen.getByText('toolbar 832')).toBeTruthy()
++    expect(screen.getByText('rows 50 first 1 last 50')).toBeTruthy()
++    fireEvent.click(screen.getAllByLabelText('Go to page 2')[0])
++    fireEvent.click(screen.getByText('rows 50 first 51 last 100'))
++    expect(dispatch).toHaveBeenLastCalledWith({ data, ids, id: '51' })
++    fireEvent.click(screen.getAllByLabelText('Go to page 17')[1])
++    expect(screen.getByText('rows 32 first 801 last 832')).toBeTruthy()
++    rerender(album(101).view)
++    expect(screen.getByText('rows 1 first 101 last 101')).toBeTruthy()
++    rerender(album(907, false, 'b').view)
++    expect(screen.getByText('rows 50 first 1 last 50')).toBeTruthy()
++  })
++  it('searches all pages, resets position and preserves the full play order', () => {
++    const { view, data, ids } = album(907)
++    render(view)
++    fireEvent.click(screen.getAllByLabelText('Go to page 2')[1])
++    const search = screen.getByRole('searchbox')
++    for (const value of ['unique title', 'COMPoser', '654']) {
++      fireEvent.change(search, { target: { value } })
++      fireEvent.click(screen.getByText('rows 1 first 654 last 654'))
++      expect(dispatch).toHaveBeenLastCalledWith({ data, ids, id: '654' })
++    }
++    fireEvent.change(search, { target: { value: 'no matching names' } })
++    expect(screen.getByText('ra.navigation.no_results')).toBeTruthy()
++    fireEvent.change(search, { target: { value: '' } })
++    expect(screen.getByText('rows 50 first 1 last 50')).toBeTruthy()
++  })
++  it('does not split small albums or disc playback actions', () => {
++    const { rerender } = render(album(100).view)
++    expect(screen.getByText('rows 100 first 1 last 100')).toBeTruthy()
++    rerender(album(170, true).view)
++    expect(screen.getByText('rows 170 first 1 last 170')).toBeTruthy()
++    expect(screen.queryAllByRole('navigation')).toHaveLength(0)
++  })
++})
+diff --git a/ui/src/dataProvider/albumRequests.test.js b/ui/src/dataProvider/albumRequests.test.js
+new file mode 100644
+index 0000000..f19d14b
+--- /dev/null
++++ b/ui/src/dataProvider/albumRequests.test.js
+@@ -0,0 +1,50 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import provider from './wrapperDataProvider'
++
++const fetch = vi.hoisted(() => vi.fn())
++vi.mock('./httpClient', () => ({ default: fetch }))
++vi.mock('ra-data-json-server', () => ({
++  default: (_, client) => ({ client }),
++}))
++
++describe('album list requests', () => {
++  const url = '/api/song?_end=0&album_id=one&missing=false'
++  afterEach(() => {
++    localStorage.clear()
++    fetch.mockReset()
++  })
++
++  it('coalesces overlapping reads and drops both failures and successes', async () => {
++    localStorage.setItem('token', 'first')
++    fetch
++      .mockRejectedValueOnce(new Error('interrupted'))
++      .mockResolvedValue('album')
++    const p = provider.client(url)
++    expect(provider.client(url)).toBe(p)
++    await expect(p).rejects.toThrow('interrupted')
++    expect(await provider.client(url)).toBe('album')
++    expect(await provider.client(url)).toBe('album')
++    expect(fetch).toHaveBeenCalledTimes(3)
++  })
++
++  it('isolates sessions and filters and leaves every other operation alone', async () => {
++    fetch.mockResolvedValue('ok')
++    const pending = [provider.client(url), provider.client(url)]
++    localStorage.setItem('token', 'first')
++    pending.push(provider.client(url))
++    localStorage.setItem('token', 'second')
++    const other = provider.client(url)
++    pending.push(other)
++    expect(provider.client(url)).toBe(other)
++    pending.push(provider.client(url + '&library_id=other'))
++    for (let i = 0; i < 2; i++) {
++      pending.push(provider.client(url, { method: 'POST' }))
++      pending.push(
++        provider.client(url, { signal: new AbortController().signal }),
++      )
++      pending.push(provider.client('/api/song/one'))
++    }
++    await Promise.all(pending)
++    expect(fetch).toHaveBeenCalledTimes(pending.length)
++  })
++})
+diff --git a/ui/src/dataProvider/wrapperDataProvider.js b/ui/src/dataProvider/wrapperDataProvider.js
+index d0ef79a..440329f 100644
+--- a/ui/src/dataProvider/wrapperDataProvider.js
++++ b/ui/src/dataProvider/wrapperDataProvider.js
+@@ -1,9 +1,30 @@
+ import jsonServerProvider from 'ra-data-json-server'
+ import httpClient from './httpClient'
+ import { M3U_MIME_TYPE, REST_URL } from '../consts'
+
+-const dataProvider = jsonServerProvider(REST_URL, httpClient)
++// A direct album load can mount ReferenceManyField twice before either
++// response arrives. Share only an identical in-flight, unmodified GET in
++// this login. A settled request is never used as a cache.
++let albumRead
++const catalogClient = (url, options) => {
++  if (
++    options !== undefined ||
++    !url.startsWith(REST_URL + '/song?') ||
++    !/[?&]album_id=[^&]+/.test(url)
++  )
++    return httpClient(url, options)
++  const session = localStorage.getItem('token')
++  if (!session) return httpClient(url)
++  if (albumRead?.url === url && albumRead.session === session)
++    return albumRead.request
++  const request = httpClient(url).finally(() => {
++    if (albumRead?.request === request) albumRead = undefined
++  })
++  albumRead = { url, session, request }
++  return request
++}
++const dataProvider = jsonServerProvider(REST_URL, catalogClient)
+
+ const REFRESH_KIND = { album: 'al', artist: 'ar' }
+
+ const isAdmin = () => {
+diff --git a/ui/src/personal/defaultViews.js b/ui/src/personal/defaultViews.js
+index a5a2c07..22746e5 100644
+--- a/ui/src/personal/defaultViews.js
++++ b/ui/src/personal/defaultViews.js
+@@ -15,6 +15,15 @@ export const getDefaultViewChoices = (translate) => [
+     name: translate(`resources.${resource}.name`, { smart_count: 2 }),
+   })),
+ ]
+
+-export const getStoredDefaultView = () =>
+-  localStorage.getItem('defaultView') || defaultAlbumList
++export const getStoredDefaultView = () => {
++  const view = localStorage.getItem('defaultView')
++  if (view) return view
++  if (
++    import.meta.env.VITE_FAVOURITES_HOME === 'true' &&
++    localStorage.getItem('role') === 'regular' &&
++    albumLists.starred
++  )
++    return 'starred'
++  return defaultAlbumList
++}
+diff --git a/ui/src/personal/defaultViews.test.js b/ui/src/personal/defaultViews.test.js
+index 4e80b23..4662ace 100644
+--- a/ui/src/personal/defaultViews.test.js
++++ b/ui/src/personal/defaultViews.test.js
+@@ -41,8 +41,22 @@ describe('defaultViews', () => {
+   it('falls back to the default album list when no default view is stored', () => {
+     expect(getStoredDefaultView()).toBe(defaultAlbumList)
+   })
+
++  it('uses the optional favourites landing page only for listeners with no saved view', () => {
++    vi.stubEnv('VITE_FAVOURITES_HOME', 'true')
++    try {
++      localStorage.setItem('role', 'admin')
++      expect(getStoredDefaultView()).toBe(defaultAlbumList)
++      localStorage.setItem('role', 'regular')
++      expect(getStoredDefaultView()).toBe('starred')
++      localStorage.setItem('defaultView', 'song')
++      expect(getStoredDefaultView()).toBe('song')
++    } finally {
++      vi.unstubAllEnvs()
++    }
++  })
++
+   it('returns the stored default view', () => {
+     localStorage.setItem('defaultView', 'playlist')
+
+     expect(getStoredDefaultView()).toBe('playlist')

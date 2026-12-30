@@ -1,0 +1,31 @@
+[Unit]
+Description=Loopback transport for playlist metadata
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=6
+
+[Service]
+Type=simple
+DynamicUser=yes
+LoadCredential=route.json:/etc/ytm-sync/route.json
+ExecStartPre=/usr/local/lib/ytm-egress check -c %d/route.json
+ExecStart=/usr/local/lib/ytm-egress run -c %d/route.json
+Restart=on-failure
+RestartSec=10
+Environment=GOMAXPROCS=1 GOMEMLIMIT=30MiB
+MemoryHigh=48M
+MemoryMax=72M
+TasksMax=24
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

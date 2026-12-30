@@ -1,16 +1,42 @@
-# Секреты и состояние рантайма — НЕ коммитим в публичный репозиторий
+# State, private deployment notes, credentials and local imports
 .env
+.env.*
+!.env.example
+*.env
 DEPLOYMENT.md
 PROJECT_DOSSIER.md
-data/
-*cookies*.txt
-bf_cookies.txt
-data_cookies*.txt
+RUNBOOK.md
+/data/
+/inbox/
+/Shortcuts/
+/Reports/
+*.shortcut
+*cookies*
+oauth*.json
+music_browser*.json
+music_bridge*.json
+*checkpoint*.json
+*.pending.json
+route.json
+routes.json
+egress.json
+rclone.conf
+*.pem
+*.key
+*.db
+*.db-*
+*.sqlite*
+*.log
+*.tgz
+*.tar
+/radio-art/
+/stations.json
+/manifest.json
 
-# Python
+# Build products and OS metadata
+/target/
+/tools/radio/target/
 __pycache__/
 *.pyc
-
-# OS
 .DS_Store
 Thumbs.db

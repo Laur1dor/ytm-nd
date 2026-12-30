@@ -1,0 +1,23 @@
+# Navidrome 0.66.0. Keep this file in the existing data directory as compose.yaml.
+services:
+  navidrome:
+    image: deluan/navidrome@sha256:a8be146ef3f85378c6fa7797b0f86f2d426d4c5d38c67fb3e239dde95346994d
+    container_name: navidrome
+    ports:
+      - "4533:4533"
+    restart: unless-stopped
+    environment:
+      GOMAXPROCS: "1"
+      GOMEMLIMIT: 160MiB
+      ND_SCANNER_SCHEDULE: 1h
+      ND_SCANNER_SCANONSTARTUP: "false"
+      ND_SCANNER_PURGEMISSING: never
+      ND_SCANNER_WATCHERWAIT: 10s
+      ND_AUTOTRANSCODEDOWNLOAD: "false"
+      ND_TRANSCODING_ENABLECANCELLATION: "true"
+      ND_LOGLEVEL: info
+      ND_SESSIONTIMEOUT: 24h
+      ND_BASEURL: ""
+    volumes:
+      - ./:/data
+      - /mnt/Music:/music:ro

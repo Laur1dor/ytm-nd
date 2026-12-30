@@ -1,14 +1,11 @@
 ---
-title: ytm-sync
+title: YTM Sync
 ---
 
-# ytm-sync
+# YTM Sync
 
-ytm-sync is a personal, self-hosted tool that copies newly liked YouTube Music
-tracks into a playlist owned by the same account. It then synchronizes that
-playlist with a local music library. It never removes tracks from the liked
-playlist or the destination playlist.
+YTM Sync is a self-hosted service that can add new music likes to a playlist owned by the same account. It also keeps a local music album and M3U in playlist order. Operators supply their own recordings.
 
-Source code and setup: [Laur1dor/ytm-nd](https://github.com/Laur1dor/ytm-nd).
+An optional YouTube Music integration can temporarily remove and restore a newly liked musical rating to make it visible in Music. Review the [privacy policy](privacy.html) and [setup instructions](SETUP.en.html) before enabling it.
 
-[Privacy policy](privacy.html)
+[Source code](https://github.com/Laur1dor/ytm-nd) · [Инструкция](SETUP.html)
