@@ -30,6 +30,6 @@ chmod 600 service.env
 
 Configure your paths and account following [Setup](docs/SETUP.en.md). Preview with `ytm-sync --dry-run` before enabling writes. Use `ytm-sync --status` to check a running daemon without network access.
 
-Choose [systemd](deploy/ytm-sync.service) or [Docker Compose](compose.yaml). Run one writer at a time. Optional components include a [Navidrome configuration](deploy/navidrome.compose.yaml), [large album web UI](tools/navidrome/README.md) and [station artwork tools](tools/radio/README.md).
+Choose [systemd](deploy/ytm-sync.service) or [Docker Compose](compose.yaml). Run one writer at a time. Optional components include a [Navidrome configuration](deploy/navidrome.compose.yaml), [large album web UI](tools/navidrome/README.md), [station artwork tools](tools/radio/README.md) and an [Amperfy patch](tools/amperfy/README.md) for two favorite albums on Home, offline storage checks and station covers.
 
-The YTM Sync code is licensed under MIT. The separate Navidrome patch follows the upstream license.
+The YTM Sync code is licensed under MIT. The separate Navidrome and Amperfy patches retain their upstream licenses.

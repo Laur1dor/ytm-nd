@@ -1,0 +1,1446 @@
+diff --git a/Amperfy/CarPlay/CarPlayHomeTabExtension.swift b/Amperfy/CarPlay/CarPlayHomeTabExtension.swift
+index 94350d6d4a84b7a9ab2ab1b2c463b54fb1c9733f..1e72e6cc5f9cc0d6cbf6be6e3a678c89482af011 100644
+--- a/Amperfy/CarPlay/CarPlayHomeTabExtension.swift
++++ b/Amperfy/CarPlay/CarPlayHomeTabExtension.swift
+@@ -108,9 +108,9 @@ extension CarPlaySceneDelegate {
+             await sharedHome.updateRandomGenres()
+           case .randomSongs:
+             await sharedHome.updateRandomSongs(isOfflineMode: isOfflineMode)
+           case .lastTimePlayedPlaylists, .newestAlbums, .newestPodcastEpisodes, .podcasts, .radios,
+-               .recentlyPlayedAlbums:
++               .recentlyPlayedAlbums, .favoriteAlbums:
+             // do nothing
+             break
+           }
+           if section.isRandomSection {
+diff --git a/Amperfy/Screens/ViewController/HomeEditorVC.swift b/Amperfy/Screens/ViewController/HomeEditorVC.swift
+index a09dc7ca5794983c0702ee0ae66b50397a0152ab..21ab4086c7697367d3137926b9eafb207a7267ec 100644
+--- a/Amperfy/Screens/ViewController/HomeEditorVC.swift
++++ b/Amperfy/Screens/ViewController/HomeEditorVC.swift
+@@ -27,9 +27,9 @@ final class HomeEditorVC: UITableViewController {
+   private var visibility: [HomeSection: Bool]
+   private let onDone: ([HomeSection]) -> ()
+
+   init(current: [HomeSection], onDone: @escaping ([HomeSection]) -> ()) {
+-    self.sections = current
++    self.sections = current + HomeSection.allCases.filter { !current.contains($0) }
+     self.onDone = onDone
+     var vis: [HomeSection: Bool] = [:]
+     // Default all known sections to hidden=false, then mark visible ones
+     for s in HomeSection.allCases { vis[s] = false }
+diff --git a/Amperfy/Screens/ViewController/HomeManager.swift b/Amperfy/Screens/ViewController/HomeManager.swift
+index 6d4174ccb419895f24f13e71400a0bd80a7f7276..2d5da1e71a11bcf159042a18963e3b75e54326aa 100644
+--- a/Amperfy/Screens/ViewController/HomeManager.swift
++++ b/Amperfy/Screens/ViewController/HomeManager.swift
+@@ -43,8 +43,9 @@ struct HomeItem: Hashable, @unchecked Sendable {
+
+ @MainActor
+ class HomeManager: NSObject {
+   public static let sectionMaxItemCount = 20
++  private static let favoriteAlbumCount = 2
+
+   public var orderedVisibleSections: [HomeSection]
+   public var data: [HomeSection: [HomeItem]] = [:]
+   public var applySnapshotCB: VoidFunctionCallback?
+@@ -57,8 +58,9 @@ class HomeManager: NSObject {
+   var isOfflineMode: Bool {
+     storage.settings.user.isOfflineMode
+   }
+
++  private var favoriteAlbumsFetchController: BasicFetchedResultsController<AlbumMO>?
+   private var albumsRecentlyPlayedFetchController: AlbumFetchedResultsController?
+   private var albumsNewestFetchController: AlbumFetchedResultsController?
+   private var playlistsLastTimePlayedFetchController: PlaylistFetchedResultsController?
+   private var podcastEpisodesFetchedController: PodcastEpisodesReleaseDateFetchedResultsController?
+@@ -79,8 +81,26 @@ class HomeManager: NSObject {
+       .getSetting(account.info).read.homeSections
+   }
+
+   func createFetchController() {
++    favoriteAlbumsFetchController = nil
++    if orderedVisibleSections.contains(.favoriteAlbums) {
++      let fetchRequest = storage.main.library.favoriteHomeAlbumsRequest(
++        for: account, onlyCached: isOfflineMode, limit: Self.favoriteAlbumCount
++      )
++      let controller = BasicFetchedResultsController(
++        coreDataCompanion: storage.main,
++        fetchRequest: fetchRequest,
++        isGroupedInAlphabeticSections: false
++      )
++      favoriteAlbumsFetchController = controller
++      controller.delegate = self
++      controller.fetch()
++      updateFavoriteAlbums()
++    } else {
++      data[.favoriteAlbums] = nil
++    }
++
+     if orderedVisibleSections.contains(where: { $0 == .recentlyPlayedAlbums }) {
+       albumsRecentlyPlayedFetchController = AlbumFetchedResultsController(
+         coreDataCompanion: storage.main, account: account,
+         sortType: .recent,
+@@ -262,8 +282,16 @@ class HomeManager: NSObject {
+       }
+     }
+   }
+
++  private func updateFavoriteAlbums() {
++    let albums = favoriteAlbumsFetchController?.fetchedObjects ?? []
++    data[.favoriteAlbums] = albums.prefix(Self.favoriteAlbumCount)
++      .compactMap { Album(managedObject: $0) }
++      .map { HomeItem(playableContainable: $0) }
++    applySnapshotCB?()
++  }
++
+   func updateAlbumsRecentlyPlayed() {
+     if let albums = albumsRecentlyPlayedFetchController?.fetchedObjects as? [AlbumMO] {
+       data[.recentlyPlayedAlbums] = albums.prefix(Self.sectionMaxItemCount)
+         .compactMap { Album(managedObject: $0) }.compactMap {
+@@ -378,9 +406,17 @@ class HomeManager: NSObject {
+ extension HomeManager: @preconcurrency NSFetchedResultsControllerDelegate {
+   func controllerDidChangeContent(_ controller: NSFetchedResultsController<NSFetchRequestResult>) {
+     // fetch controller is created on Main thread -> Runtime Error if this function call is not on Main thread
+     MainActor.assumeIsolated {
+-      if controller == albumsRecentlyPlayedFetchController?.fetchResultsController {
++      if let favorites = favoriteAlbumsFetchController,
++         controller == favorites.fetchResultsController {
++        // Refill the limited result after an album leaves the section.
++        Task { @MainActor [weak self, weak favorites] in
++          guard let self, let favorites, favoriteAlbumsFetchController === favorites else { return }
++          favorites.fetch()
++          updateFavoriteAlbums()
++        }
++      } else if controller == albumsRecentlyPlayedFetchController?.fetchResultsController {
+         updateAlbumsRecentlyPlayed()
+       } else if controller == albumsNewestFetchController?.fetchResultsController {
+         updateAlbumsNewest()
+       } else if controller == playlistsLastTimePlayedFetchController?.fetchResultsController {
+diff --git a/Amperfy/Screens/ViewController/HomeVC.swift b/Amperfy/Screens/ViewController/HomeVC.swift
+index c3076c90c559fc31f0be0a3b9ace67d65e2b5f02..a6aef29872c216a35fc502b9dc62cc99a906a8ab 100644
+--- a/Amperfy/Screens/ViewController/HomeVC.swift
++++ b/Amperfy/Screens/ViewController/HomeVC.swift
+@@ -257,16 +257,13 @@ final class HomeVC: UICollectionViewController {
+     // Build a simple editor using a temporary UIViewController with a table view
+     let editor = HomeEditorVC(current: sharedHome.orderedVisibleSections) { [weak self] newOrder in
+       guard let self else { return }
+       sharedHome.orderedVisibleSections = newOrder
+-      if let accountInfo = appDelegate.storage.settings.accounts.active {
+-        appDelegate.storage.settings.accounts.updateSetting(accountInfo) { accountSettings in
+-          accountSettings.homeSections = newOrder
+-        }
++      appDelegate.storage.settings.accounts.updateSetting(account.info) { accountSettings in
++        accountSettings.homeSections = newOrder
+       }
+-      applySnapshot(animated: true)
+-
+       sharedHome.createFetchController()
++      applySnapshot(animated: true)
+       sharedHome.updateFromRemote()
+     }
+     let nav = UINavigationController(rootViewController: editor)
+     nav.modalPresentationStyle = .formSheet
+diff --git a/AmperfyKit/Api/Ampache/AmpacheArtworkDownloadDelegate.swift b/AmperfyKit/Api/Ampache/AmpacheArtworkDownloadDelegate.swift
+index 4261d7e88f4c1dd70b410827ce0395830d50a935..1cddd58fb65602ff708ea3ae86a13c2d88af64c7 100644
+--- a/AmperfyKit/Api/Ampache/AmpacheArtworkDownloadDelegate.swift
++++ b/AmperfyKit/Api/Ampache/AmpacheArtworkDownloadDelegate.swift
+@@ -89,42 +89,12 @@ final class AmpacheArtworkDownloadDelegate: DownloadManagerDelegate {
+     downloadInfo: DownloadElementInfo,
+     fileURL: URL,
+     fileMimeType: String?,
+     storage: AsyncCoreDataAccessWrapper
+-  ) async {
+-    guard downloadInfo.type == .artwork else { return }
+-    let artworkRemoteInfo = try? await storage.performAndGet { asyncCompanion in
+-      let artwork = Artwork(
+-        managedObject: asyncCompanion.context
+-          .object(with: downloadInfo.objectId) as! ArtworkMO
+-      )
+-      return artwork.remoteInfo
+-    }
+-    guard let artworkRemoteInfo else { return }
+-
+-    let relFilePath = handleCustomImage(fileURL: fileURL, artworkRemoteInfo: artworkRemoteInfo)
+-    try? await storage.perform { asyncCompanion in
+-      let artwork = Artwork(
+-        managedObject: asyncCompanion.context
+-          .object(with: downloadInfo.objectId) as! ArtworkMO
+-      )
+-      artwork.status = .CustomImage
+-      artwork.relFilePath = relFilePath
+-      asyncCompanion.saveContext()
+-    }
+-  }
+-
+-  func handleCustomImage(fileURL: URL, artworkRemoteInfo: ArtworkRemoteInfo) -> URL? {
+-    guard let account = ampacheXmlServerApi.account,
+-          let relFilePath = fileManager.createRelPath(for: artworkRemoteInfo, account: account),
+-          let absFilePath = fileManager.getAbsoluteAmperfyPath(relFilePath: relFilePath)
+-    else { return nil }
+-    do {
+-      try fileManager.moveExcludedFromBackupItem(at: fileURL, to: absFilePath, accountInfo: account)
+-      return relFilePath
+-    } catch {
+-      return nil
+-    }
++  ) async throws {
++    try await Artwork.storeDownload(
++      downloadInfo, fileURL: fileURL, account: ampacheXmlServerApi.account, storage: storage
++    )
+   }
+
+   public func failedDownload(
+     downloadInfo: DownloadElementInfo,
+diff --git a/AmperfyKit/Api/Subsonic/SsRadioParserDelegate.swift b/AmperfyKit/Api/Subsonic/SsRadioParserDelegate.swift
+index 8afb09f2381a8bd69f83b54b5b615fe98dd77f1f..1864565d6fa54af1cb0f089642f28a66458227f7 100644
+--- a/AmperfyKit/Api/Subsonic/SsRadioParserDelegate.swift
++++ b/AmperfyKit/Api/Subsonic/SsRadioParserDelegate.swift
+@@ -23,22 +23,38 @@ import CoreData
+ import Foundation
+ import os.log
+ import UIKit
+
+-class SsRadioParserDelegate: SsXmlLibParser {
++class SsRadioParserDelegate: SsXmlLibWithArtworkParser {
+   var radioBuffer: Radio?
+   var parsedRadios = [Radio]()
++  private var coverArtIDs = [String: String]()
++  private var radioIDs = Set<String>()
++  private var isSuccessfulResponse = false
++  private var isInRadioList = false
++  private var didReadRadioList = false
++
++  var hasConfirmedRadioList: Bool {
++    isSuccessfulResponse && didReadRadioList && error == nil
++  }
+
+   override func parser(
+     _ parser: XMLParser,
+     didStartElement elementName: String,
+     namespaceURI: String?,
+     qualifiedName qName: String?,
+     attributes attributeDict: [String: String]
+   ) {
+-    if elementName == "internetRadioStation" {
+-      guard let radioId = attributeDict["id"] else {
+-        os_log("Found radio with no id", log: log, type: .error)
++    if elementName == "subsonic-response" {
++      isSuccessfulResponse = attributeDict["status"] == "ok"
++    } else if elementName == "internetRadioStations" {
++      isInRadioList = isSuccessfulResponse
++    } else if elementName == "internetRadioStation", isInRadioList {
++      guard let radioId = attributeDict["id"],
++            !radioId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
++            radioIDs.insert(radioId).inserted else {
++        os_log("Received invalid or duplicate radio ID", log: log, type: .error)
++        isInRadioList = false
+         return
+       }
+       if let prefetchedRadio = prefetch.prefetchedRadioDict[radioId] {
+         radioBuffer = prefetchedRadio
+@@ -48,8 +64,10 @@ class SsRadioParserDelegate: SsXmlLibParser {
+         prefetch.prefetchedRadioDict[radioId] = radioBuffer
+         radioBuffer?.id = radioId
+       }
+
++      coverArtIDs[radioId] = attributeDict["coverArt"]
++
+       if let attributeTitle = attributeDict["name"] {
+         radioBuffer?.title = attributeTitle
+       }
+       if let streamUrl = attributeDict["streamUrl"] {
+@@ -81,11 +99,25 @@ class SsRadioParserDelegate: SsXmlLibParser {
+       namespaceURI: namespaceURI,
+       qualifiedName: qName
+     )
+
+-    if elementName == "internetRadioStation", let radio = radioBuffer {
++    if elementName == "internetRadioStations" {
++      didReadRadioList = isInRadioList
++      isInRadioList = false
++    } else if elementName == "internetRadioStation", let radio = radioBuffer {
+       parsedCount += 1
+       parsedRadios.append(radio)
+       radioBuffer = nil
+     }
+   }
++
++  override public func performPostParseOperations() {
++    for radio in parsedRadios {
++      // The artwork cache uses the ID as a file name.
++      if let id = coverArtIDs[radio.id], CacheFileManager.isCacheComponent(id) {
++        radio.artwork = parseArtwork(id: id)
++      } else {
++        radio.artwork = nil
++      }
++    }
++  }
+ }
+diff --git a/AmperfyKit/Api/Subsonic/SubsonicArtworkDownloadDelegate.swift b/AmperfyKit/Api/Subsonic/SubsonicArtworkDownloadDelegate.swift
+index d7983b5973a914c6a1f1c58004427537faa97c13..c89d9de1f773a044372a3a6f8faec2e637c4695c 100644
+--- a/AmperfyKit/Api/Subsonic/SubsonicArtworkDownloadDelegate.swift
++++ b/AmperfyKit/Api/Subsonic/SubsonicArtworkDownloadDelegate.swift
+@@ -90,40 +90,12 @@ final class SubsonicArtworkDownloadDelegate: DownloadManagerDelegate {
+     downloadInfo: DownloadElementInfo,
+     fileURL: URL,
+     fileMimeType: String?,
+     storage: AsyncCoreDataAccessWrapper
+-  ) async {
+-    guard downloadInfo.type == .artwork else { return }
+-    let artworkRemoteInfo = try? await storage.performAndGet { asyncCompanion in
+-      let artwork = Artwork(
+-        managedObject: asyncCompanion.context
+-          .object(with: downloadInfo.objectId) as! ArtworkMO
+-      )
+-      return artwork.remoteInfo
+-    }
+-    guard let artworkRemoteInfo else { return }
+-    let relFilePath = handleCustomImage(fileURL: fileURL, artworkRemoteInfo: artworkRemoteInfo)
+-    try? await storage.perform { asyncCompanion in
+-      let artwork = Artwork(
+-        managedObject: asyncCompanion.context
+-          .object(with: downloadInfo.objectId) as! ArtworkMO
+-      )
+-      artwork.status = .CustomImage
+-      artwork.relFilePath = relFilePath
+-    }
+-  }
+-
+-  func handleCustomImage(fileURL: URL, artworkRemoteInfo: ArtworkRemoteInfo) -> URL? {
+-    guard let account = subsonicServerApi.account,
+-          let relFilePath = fileManager.createRelPath(for: artworkRemoteInfo, account: account),
+-          let absFilePath = fileManager.getAbsoluteAmperfyPath(relFilePath: relFilePath)
+-    else { return nil }
+-    do {
+-      try fileManager.moveExcludedFromBackupItem(at: fileURL, to: absFilePath, accountInfo: account)
+-      return relFilePath
+-    } catch {
+-      return nil
+-    }
++  ) async throws {
++    try await Artwork.storeDownload(
++      downloadInfo, fileURL: fileURL, account: subsonicServerApi.account, storage: storage
++    )
+   }
+
+   func failedDownload(
+     downloadInfo: DownloadElementInfo,
+diff --git a/AmperfyKit/Api/Subsonic/SubsonicLibrarySyncer.swift b/AmperfyKit/Api/Subsonic/SubsonicLibrarySyncer.swift
+index bc5ab5db6ef75465beecb66b906bf6b1c0312851..c38610ab3da2cd69ddfeccb6d2784275898262da 100644
+--- a/AmperfyKit/Api/Subsonic/SubsonicLibrarySyncer.swift
++++ b/AmperfyKit/Api/Subsonic/SubsonicLibrarySyncer.swift
+@@ -754,18 +754,18 @@ class SubsonicLibrarySyncer: CommonLibrarySyncer, LibrarySyncer {
+   @MainActor
+   func syncRadios() async throws {
+     guard isSyncAllowed else { return }
+     let response = try await subsonicServerApi.requestRadios()
+-    try await storage.async.perform { asyncCompanion in
++    try await storage.async.performAndGet { asyncCompanion in
++      // The async storage wrapper also saves on error. Keep incomplete replies
++      // from changing the current catalog in this isolated background context.
++      var committed = false
++      defer { if !committed { asyncCompanion.context.rollback() } }
+       let accountAsync = asyncCompanion.library.getAccount(managedObjectId: self.accountObjectId)
+       let oldRadios = Set(asyncCompanion.library.getRadios(for: accountAsync))
+
+       let idParserDelegate = SsIDsParserDelegate(performanceMonitor: self.performanceMonitor)
+-      try self.parse(
+-        response: response,
+-        delegate: idParserDelegate,
+-        isThrowingErrorsAllowed: false
+-      )
++      try self.parse(response: response, delegate: idParserDelegate)
+       let prefetch = asyncCompanion.library.getElements(
+         account: accountAsync,
+         prefetchIDs: idParserDelegate.prefetchIDs
+       )
+@@ -774,14 +774,21 @@ class SubsonicLibrarySyncer: CommonLibrarySyncer, LibrarySyncer {
+         performanceMonitor: self.performanceMonitor, prefetch: prefetch, account: accountAsync,
+         library: asyncCompanion.library
+       )
+       try self.parse(response: response, delegate: parserDelegate)
++      guard parserDelegate.hasConfirmedRadioList else {
++        throw ResponseError(type: .xml)
++      }
++      parserDelegate.performPostParseOperations()
+
+       let deletedRadios = oldRadios.subtracting(parserDelegate.parsedRadios)
+       deletedRadios.forEach {
+         os_log("Radio <%s> is remote deleted", log: self.log, type: .info, $0.displayString)
+         $0.remoteStatus = .deleted
++        $0.artwork = nil
+       }
++      if asyncCompanion.context.hasChanges { try asyncCompanion.context.save() }
++      committed = true
+     }
+   }
+
+   @MainActor
+diff --git a/AmperfyKit/Download/DownloadManager.swift b/AmperfyKit/Download/DownloadManager.swift
+index 5bce65b6ba4912975734fb627a8a2ed98ada170d..6ed5e6033058f0120ddcf0e0c871a6101bf87fbb 100644
+--- a/AmperfyKit/Download/DownloadManager.swift
++++ b/AmperfyKit/Download/DownloadManager.swift
+@@ -238,12 +238,9 @@ actor DownloadManager: NSObject, DownloadManageable {
+       }
+
+       guard !validDls.isEmpty else { return }
+       let requests = await self.requestManager.add(downloadInfos: validDls)
+-      guard await self.isAllowedToTriggerDownload else { return }
+-      for request in requests {
+-        await self.addDownloadTaskOperation(downloadRequest: request)
+-      }
++      await self.enqueue(requests)
+     }
+   }
+
+   @MainActor
+@@ -364,8 +361,15 @@ actor DownloadManager: NSObject, DownloadManageable {
+       addDownloadTaskOperation(downloadRequest: downloadRequest)
+     }
+   }
+
++  private func enqueue(_ requests: [DownloadRequest]) {
++    guard isAllowedToTriggerDownload else { return }
++    for request in requests {
++      addDownloadTaskOperation(downloadRequest: request)
++    }
++  }
++
+   private func addDownloadTaskOperation(downloadRequest: DownloadRequest) {
+     let existingOperation = taskOperations[downloadRequest]
+     // the operation must be unique
+     guard existingOperation == nil else { return }
+@@ -492,22 +496,19 @@ actor DownloadManager: NSObject, DownloadManageable {
+       await finishDownload(downloadRequest: downloadRequest, task: task, error: .apiErrorResponse)
+       return
+     }
+
+-    os_log(
+-      "Fetching %s SUCCESS (%{iec-bytes}d) (%s)",
+-      log: self.log,
+-      type: .info,
+-      downloadRequest.title,
+-      fileManager.getFileSize(url: fileURL) ?? 0,
+-      fileMimeType ?? "no MIME type"
+-    )
+-    await getDownloadDelegateCB().completedDownload(
+-      downloadInfo: downloadRequest.info,
+-      fileURL: fileURL,
+-      fileMimeType: fileMimeType,
+-      storage: storage
+-    )
++    do {
++      try await getDownloadDelegateCB().completedDownload(
++        downloadInfo: downloadRequest.info,
++        fileURL: fileURL,
++        fileMimeType: fileMimeType,
++        storage: storage
++      )
++    } catch {
++      await finishDownload(downloadRequest: downloadRequest, task: task, error: .fileManagerError)
++      return
++    }
+
+     let downloadElementUniqueId = try? await storage.performAndGet { asyncCompanion in
+       let download = Download(
+         managedObject: asyncCompanion.context
+diff --git a/AmperfyKit/Download/DownloadManagerSessionExtension.swift b/AmperfyKit/Download/DownloadManagerSessionExtension.swift
+index 1d11b8df707ecd0ff2910e4236c6db7fa9442691..7c4dc9a507250d7b3e0be5d0f0fd6a1a541c20fc 100644
+--- a/AmperfyKit/Download/DownloadManagerSessionExtension.swift
++++ b/AmperfyKit/Download/DownloadManagerSessionExtension.swift
+@@ -23,8 +23,37 @@ import CoreData
+ import Foundation
+ import os.log
+
+ extension DownloadManager: URLSessionDelegate, URLSessionDownloadDelegate {
++  // URLSession can finish normally for an HTTP error page. Only a complete
++  // response can be handed to the offline store.
++  nonisolated static func fileError(response: URLResponse?, bytes: Int64?) -> DownloadError? {
++    guard let bytes else { return .fileManagerError }
++    guard bytes > 0 else { return .emptyFile }
++    guard let http = response as? HTTPURLResponse else { return nil }
++    guard http.statusCode == 200 || http.statusCode == 206, http.mimeType != "text/html" else {
++      return .fetchFailed
++    }
++    let encoding = http.value(forHTTPHeaderField: "Content-Encoding")?.lowercased()
++    let identity = encoding == nil || encoding == "identity"
++    var expected = bytes
++    if http.statusCode == 206 {
++      // URLSession assembles the previous bytes and the final range. Check
++      // the total against the file, but Content-Length against the tail only.
++      guard identity, let range = http.value(forHTTPHeaderField: "Content-Range"),
++            range.lowercased().hasPrefix("bytes ") else { return .fetchFailed }
++      let parts = range.dropFirst(6).split(separator: "/", omittingEmptySubsequences: false)
++      guard parts.count == 2, Int64(parts[1]) == bytes else { return .fetchFailed }
++      let bounds = parts[0].split(separator: "-", omittingEmptySubsequences: false)
++      guard bounds.count == 2, let first = Int64(bounds[0]), first >= 0, first < bytes,
++            Int64(bounds[1]) == bytes - 1 else { return .fetchFailed }
++      expected = bytes - first
++    }
++    if identity, let length = http.value(forHTTPHeaderField: "Content-Length"),
++       Int64(length) != expected { return .fetchFailed }
++    return nil
++  }
++
+   func fetch(downloadTaskInfo: DownloadTaskInfo) {
+     guard let urlSession else { return }
+     let task: URLSessionDownloadTask
+     if downloadTaskInfo.httpHeaders.isEmpty {
+@@ -52,24 +81,18 @@ extension DownloadManager: URLSessionDelegate, URLSessionDownloadDelegate {
+     // A file URL for the temporary file. Because the file is temporary, you must either open the file for
+     // reading or move it to a permanent location in your app’s sandbox container directory before returning from this delegate method.
+     // If you choose to open the file for reading, you should do the actual reading in another thread to avoid blocking the delegate queue.
+     Task {
+-      guard let taskInfo = await tasks[downloadTask] else { return }
+-
+-      var downloadError: DownloadError?
+-      if let filePath = filePath,
+-         let fileSize = self.fileManager.getFileSize(url: filePath) {
+-        if fileSize > 0 {
+-          // download seems fine for now
+-        } else {
+-          downloadError = .emptyFile
+-        }
+-      } else {
+-        downloadError = .fileManagerError
+-        os_log("Could not move download to tmp directory", log: self.log, type: .error)
++      // Only the unique temporary file created above is ours to remove.
++      // Successful delegates move it to the cache before returning.
++      defer {
++        if let filePath { try? FileManager.default.removeItem(at: filePath) }
+       }
+-
+-      if let activeError = downloadError {
++      guard let taskInfo = await tasks[downloadTask] else { return }
++      if let activeError = Self.fileError(
++        response: downloadTask.response,
++        bytes: filePath.flatMap { self.fileManager.getFileSize(url: $0) }
++      ) {
+         await self.finishDownload(
+           downloadRequest: taskInfo.request,
+           task: downloadTask,
+           error: activeError
+diff --git a/AmperfyKit/Download/DownloadProtocols.swift b/AmperfyKit/Download/DownloadProtocols.swift
+index 06d4ce7199354dee6659f3c5ac50b7916eaa3a2f..866280568c32e39361d35308b3bd1a563777b94e 100644
+--- a/AmperfyKit/Download/DownloadProtocols.swift
++++ b/AmperfyKit/Download/DownloadProtocols.swift
+@@ -70,9 +70,9 @@ public protocol DownloadManagerDelegate: Sendable {
+     downloadInfo: DownloadElementInfo,
+     fileURL: URL,
+     fileMimeType: String?,
+     storage: AsyncCoreDataAccessWrapper
+-  ) async
++  ) async throws
+   func failedDownload(downloadInfo: DownloadElementInfo, storage: AsyncCoreDataAccessWrapper) async
+ }
+
+ // MARK: - Downloadable
+diff --git a/AmperfyKit/Download/PlayableDownloadDelegate.swift b/AmperfyKit/Download/PlayableDownloadDelegate.swift
+index b06841ac2f9c61a68369f893fbe0e351ad1ca5a0..7d6defa22049e50f1de432eb6b5d5f6c380aedfc 100644
+--- a/AmperfyKit/Download/PlayableDownloadDelegate.swift
++++ b/AmperfyKit/Download/PlayableDownloadDelegate.swift
+@@ -98,64 +98,38 @@ final class PlayableDownloadDelegate: DownloadManagerDelegate {
+     downloadInfo: DownloadElementInfo,
+     fileURL: URL,
+     fileMimeType: String?,
+     storage: AsyncCoreDataAccessWrapper
+-  ) async {
+-    guard downloadInfo.type == .playable else { return }
+-    let playableInfo = try? await storage.performAndGet { asyncCompanion in
+-      let playable = AbstractPlayable(
+-        managedObject: asyncCompanion.context
+-          .object(with: downloadInfo.objectId) as! AbstractPlayableMO
+-      )
+-      return playable.info
+-    }
+-    guard let playableInfo else { return }
+-
+-    do {
+-      try await savePlayableData(
+-        playableInfo: playableInfo,
+-        fileURL: fileURL,
+-        fileMimeType: fileMimeType,
+-        storage: storage
+-      )
+-      try await artworkExtractor.extractEmbeddedArtwork(
+-        playableInfo: playableInfo,
+-        storage: storage
+-      )
+-    } catch {
+-      // ignore errors
+-    }
+-  }
+-
+-  func savePlayableData(
+-    playableInfo: AbstractPlayableInfo,
+-    fileURL: URL,
+-    fileMimeType: String?,
+-    storage: AsyncCoreDataAccessWrapper
+   ) async throws {
+-    try await storage.perform { asyncCompanion in
+-      let playableAsync = AbstractPlayable(
+-        managedObject: asyncCompanion.context
+-          .object(with: playableInfo.objectID) as! AbstractPlayableMO
+-      )
+-      playableAsync.contentTypeTranscoded = fileMimeType
+-      // transcoding info needs to available to generate a correct file extension
+-      guard let relFilePath = CacheFileManager.shared.createRelPath(for: playableAsync),
+-            let absFilePath = CacheFileManager.shared
+-            .getAbsoluteAmperfyPath(relFilePath: relFilePath),
+-            let accountInfo = playableAsync.account?.info
+-      else { return }
++    guard downloadInfo.type == .playable else { throw DownloadError.fileManagerError }
++    // performAndGet propagates errors from the background context. The
++    // fire-and-forget perform API saves its context even on failure.
++    let extract: AbstractPlayableInfo? = try await storage.performAndGet { companion in
++      guard let object = try companion.context.existingObject(with: downloadInfo.objectId)
++        as? AbstractPlayableMO, !object.isDeleted else { throw DownloadError.fileManagerError }
++      let playable = AbstractPlayable(managedObject: object)
++      if playable.isCached { return nil }
+       do {
+-        try CacheFileManager.shared.moveExcludedFromBackupItem(
+-          at: fileURL,
+-          to: absFilePath,
+-          accountInfo: accountInfo
+-        )
+-        playableAsync.relFilePath = relFilePath
++        playable.contentTypeTranscoded = fileMimeType
++        let cache = CacheFileManager.shared
++        guard let relative = cache.createRelPath(for: playable),
++              let destination = cache.getAbsoluteAmperfyPath(relFilePath: relative),
++              let account = playable.account?.info else { throw DownloadError.fileManagerError }
++        try cache.moveExcludedFromBackupItem(at: fileURL, to: destination, accountInfo: account)
++        playable.relFilePath = relative
++        try companion.context.save()
++        // The embedded ID3 reader only accepts .mp3. Avoid an additional
++        // Core Data context for every Opus, AAC, ALAC or FLAC recording.
++        return destination.pathExtension.lowercased() == "mp3" ? playable.info : nil
+       } catch {
+-        playableAsync.relFilePath = nil
++        companion.context.rollback()
++        throw error
+       }
+     }
++    if let extract {
++      // Optional artwork must never invalidate a successfully stored recording.
++      try? await artworkExtractor.extractEmbeddedArtwork(playableInfo: extract, storage: storage)
++    }
+   }
+
+   func failedDownload(downloadInfo: DownloadElementInfo, storage: AsyncCoreDataAccessWrapper) {}
+ }
+diff --git a/AmperfyKit/Screens/LibraryEntityImage.swift b/AmperfyKit/Screens/LibraryEntityImage.swift
+index 95884d3308c15c786434573f9d264fe174267947..8f7db11df8f17336a88df912caa56a68cec708ff 100644
+--- a/AmperfyKit/Screens/LibraryEntityImage.swift
++++ b/AmperfyKit/Screens/LibraryEntityImage.swift
+@@ -55,8 +55,9 @@ public class LibraryEntityImage: RoundedImage {
+
+   private let appDelegate: AmperKit
+
+   private var entity: AbstractLibraryEntity?
++  private var displayedArtworkID: NSManagedObjectID?
+   private var backupArtworkType: ArtworkType?
+   private var accountNotificationHandler: AccountNotificationHandler?
+
+   required public init?(coder: NSCoder) {
+@@ -108,14 +109,16 @@ public class LibraryEntityImage: RoundedImage {
+   }
+
+   public func display(entity: AbstractLibraryEntity) {
+     self.entity = entity
++    displayedArtworkID = entity.artwork?.managedObject.objectID
+     backupArtworkType = entity.getDefaultArtworkType()
+     refresh()
+   }
+
+   public func displayAndUpdate(entity: AbstractLibraryEntity) {
+-    guard self.entity != entity else { return }
++    guard self.entity != entity || displayedArtworkID != entity.artwork?.managedObject.objectID
++    else { return }
+
+     display(entity: entity)
+     if let artwork = entity.artwork, let accountInfo = entity.account?.info {
+       appDelegate.getMeta(accountInfo).artworkDownloadManager.download(object: artwork)
+diff --git a/AmperfyKit/Storage/CacheFileManager.swift b/AmperfyKit/Storage/CacheFileManager.swift
+index b9feacb8826e7d8ea350b405f0a799369cdfe52f..d2732f0c7c7033e9c44f020cdcff684fdbc4a391 100644
+--- a/AmperfyKit/Storage/CacheFileManager.swift
++++ b/AmperfyKit/Storage/CacheFileManager.swift
+@@ -18,8 +18,9 @@
+ //  You should have received a copy of the GNU General Public License
+ //  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ //
+
++import Darwin
+ import Foundation
+ import UniformTypeIdentifiers
+
+ // MARK: - MimeFileConverter
+@@ -148,20 +149,51 @@ final public class CacheFileManager: Sendable {
+     try FileManager.default.moveItem(at: at, to: tmpFileURL)
+     return tmpFileURL
+   }
+
++  static func isCacheComponent(_ value: String) -> Bool {
++    !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
++      value != "." && value != ".." &&
++      value.rangeOfCharacter(from: .controlCharacters) == nil &&
++      value.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\%")) == nil
++  }
++
+   public func moveExcludedFromBackupItem(at: URL, to: URL, accountInfo: AccountInfo) throws {
+     let subDir = to.deletingLastPathComponent()
+     if createDirectoryIfNeeded(at: subDir) {
+       try? markItemAsExcludedFromBackup(at: subDir)
+     }
+-    if FileManager.default.fileExists(atPath: to.path) {
+-      try? removeItem(at: to, accountInfo: accountInfo)
++    let previousSize = try? FileManager.default.attributesOfItem(atPath: to.path)[.size] as? NSNumber
++    try markItemAsExcludedFromBackup(at: at)
++    let newSize = try Self.commitTemporaryFile(from: at, to: to)
++    if let previousSize {
++      updateCachedDirectorySize(
++        itemUrl: to, isAdded: false, accountInfo: accountInfo, knownSize: previousSize.int64Value
++      )
+     }
+-    try FileManager.default.moveItem(at: at, to: to)
+-    try markItemAsExcludedFromBackup(at: to)
++    updateCachedDirectorySize(
++      itemUrl: to, isAdded: true, accountInfo: accountInfo, knownSize: newSize
++    )
++  }
+
+-    updateCachedDirectorySize(itemUrl: to, isAdded: true, accountInfo: accountInfo)
++  /// The app's temporary and cache directories share a volume. A failed
++  /// replacement must leave the previous copy and cache counters untouched.
++  @discardableResult
++  static func commitTemporaryFile(from source: URL, to destination: URL) throws -> Int64 {
++    guard source.isFileURL, destination.isFileURL,
++          source.standardizedFileURL != destination.standardizedFileURL else {
++      throw DownloadError.fileManagerError
++    }
++    // A reused URL may cache the size from a previous failed attempt.
++    let properties = try FileManager.default.attributesOfItem(atPath: source.path)
++    guard properties[.type] as? FileAttributeType == .typeRegular,
++          let size = (properties[.size] as? NSNumber)?.int64Value, size > 0 else {
++      throw DownloadError.emptyFile
++    }
++    guard Darwin.rename(source.path, destination.path) == 0 else {
++      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
++    }
++    return size
+   }
+
+   public func move(from: URL?, to: URL?) throws {
+     guard let from, let to else { return }
+@@ -223,31 +255,31 @@ final public class CacheFileManager: Sendable {
+         itemSize
+     }
+   }
+
+-  private func isFileURLInsideDirectory(fileURL: URL, directoryURL: URL) -> Bool {
+-    let standardizedFileURL = fileURL.standardizedFileURL
+-    var standardizedDirectoryURL = directoryURL.standardizedFileURL
+-
+-    // Ensure directory URL ends with a slash to prevent false positives
+-    if !standardizedDirectoryURL.path.hasSuffix("/") {
+-      standardizedDirectoryURL.appendPathComponent("")
+-    }
+-
+-    return standardizedFileURL.path.hasPrefix(standardizedDirectoryURL.path)
+-  }
+-
+   public func removeItem(at itemUrl: URL, accountInfo: AccountInfo) throws {
+-    updateCachedDirectorySize(itemUrl: itemUrl, isAdded: false, accountInfo: accountInfo)
++    let previousSize = try? FileManager.default.attributesOfItem(atPath: itemUrl.path)[.size] as? NSNumber
+     try FileManager.default.removeItem(at: itemUrl)
++    if let previousSize {
++      updateCachedDirectorySize(
++        itemUrl: itemUrl, isAdded: false, accountInfo: accountInfo, knownSize: previousSize.int64Value
++      )
++    }
+   }
+
+-  private func updateCachedDirectorySize(itemUrl: URL, isAdded: Bool, accountInfo: AccountInfo) {
+-    guard let absSongsDir = getOrCreateAbsoluteSongsDirectory(for: accountInfo),
+-          let absEpisodesDir = getOrCreateAbsolutePodcastEpisodesDirectory(for: accountInfo),
+-          let itemSize = getFileSize(url: itemUrl),
+-          isFileURLInsideDirectory(fileURL: itemUrl, directoryURL: absSongsDir) ||
+-          isFileURLInsideDirectory(fileURL: itemUrl, directoryURL: absEpisodesDir)
++  private func updateCachedDirectorySize(
++    itemUrl: URL, isAdded: Bool, accountInfo: AccountInfo, knownSize: Int64? = nil
++  ) {
++    // Account audio files live directly under songs/ or episodes/. Comparing
++    // paths avoids creating and probing both directories for every cover.
++    let parent = itemUrl.deletingLastPathComponent()
++    guard parent.lastPathComponent == Self.songsDir.path ||
++          parent.lastPathComponent == Self.episodesDir.path,
++          let relative = getRelPath(for: accountInfo),
++          let accountRoot = getAbsoluteAmperfyPath(relFilePath: relative),
++          parent.deletingLastPathComponent().standardizedFileURL.path ==
++          accountRoot.standardizedFileURL.path,
++          let itemSize = knownSize ?? getFileSize(url: itemUrl)
+     else { return }
+
+     if isAdded {
+       playableCacheSize(addItemSize: itemSize, to: accountInfo)
+@@ -722,9 +754,9 @@ final public class CacheFileManager: Sendable {
+     return getRelLyricsDirectory(for: account.info)?.appendingPathComponent(lyricsRelFilePath.path)
+   }
+
+   public func createRelPath(for playable: AbstractPlayable) -> URL? {
+-    guard !playable.playableManagedObject.id.isEmpty,
++    guard Self.isCacheComponent(playable.playableManagedObject.id),
+           let account = playable.account else { return nil }
+
+     let fileExtension: String = {
+       if let mimeType = playable.contentTypeTranscoded {
+diff --git a/AmperfyKit/Storage/DownloadRequestManager.swift b/AmperfyKit/Storage/DownloadRequestManager.swift
+index 6eda314cd121541ee159a5c95ce529fb4f0f6f01..53aa0351914f43616966e23ef59d3a03add3398b 100644
+--- a/AmperfyKit/Storage/DownloadRequestManager.swift
++++ b/AmperfyKit/Storage/DownloadRequestManager.swift
+@@ -97,14 +97,18 @@ final class DownloadRequestManager: Sendable {
+   )
+     -> [(DownloadElementInfo, Downloadable, Download)] {
+     var hasCoreDataChanges = false
+     let account = library.getAccount(managedObjectId: accountObjectId)
+-    let ids = Set(objects.compactMap { $0.1.uniqueID })
++    var ids = Set(objects.map { $0.1.uniqueID })
+     let existingDownloadsDict = library.getDownloadsDict(account: account, ids: ids)
+
+     var downloadMapping = [(DownloadElementInfo, Downloadable, Download)]()
+     for (info, object) in objects {
+-      if let existingDownload = existingDownloadsDict[object.uniqueID] {
++      // Keep the first occurrence in the download queue, without touching
++      // repeated entries in the original playlists.
++      let uniqueID = object.uniqueID
++      guard ids.remove(uniqueID) != nil else { continue }
++      if let existingDownload = existingDownloadsDict[uniqueID] {
+         if existingDownload.errorDate != nil || !object.isCached {
+           existingDownload.reset()
+           hasCoreDataChanges = true
+           downloadMapping.append((info, object, existingDownload))
+@@ -112,9 +116,9 @@ final class DownloadRequestManager: Sendable {
+           // do nothing: the download has already an unused request
+         }
+       } else {
+         hasCoreDataChanges = true
+-        let newDownload = library.createDownload(account: account, id: object.uniqueID)
++        let newDownload = library.createDownload(account: account, id: uniqueID)
+         newDownload.element = object
+         downloadMapping.append((info, object, newDownload))
+       }
+     }
+diff --git a/AmperfyKit/Storage/EntityWrappers/Artwork.swift b/AmperfyKit/Storage/EntityWrappers/Artwork.swift
+index 3baffff81899bb35c51f87193dffb645d8394364..314f989116334b16672001bcb7fb1d9939144773 100644
+--- a/AmperfyKit/Storage/EntityWrappers/Artwork.swift
++++ b/AmperfyKit/Storage/EntityWrappers/Artwork.swift
+@@ -20,8 +20,9 @@
+ //
+
+ import CoreData
+ import Foundation
++import ImageIO
+ import UIKit
+
+ // MARK: - ImageStatus
+
+@@ -106,8 +107,37 @@ public class Artwork: NSObject {
+     }
+     return imgPath
+   }
+
++  static func storeDownload(
++    _ info: DownloadElementInfo, fileURL: URL, account: AccountInfo?,
++    storage: AsyncCoreDataAccessWrapper
++  ) async throws {
++    guard info.type == .artwork, let account,
++          let image = CGImageSourceCreateWithURL(fileURL as CFURL, nil),
++          CGImageSourceGetCount(image) > 0 else { throw DownloadError.fetchFailed }
++    try await storage.performAndGet { companion in
++      guard let object = try companion.context.existingObject(with: info.objectId) as? ArtworkMO,
++            !object.isDeleted else { throw DownloadError.fileManagerError }
++      let artwork = Artwork(managedObject: object)
++      let cache = CacheFileManager.shared
++      guard artwork.account?.info == account, CacheFileManager.isCacheComponent(artwork.id),
++            artwork.type.isEmpty || CacheFileManager.isCacheComponent(artwork.type),
++            let relative = cache.createRelPath(for: artwork.remoteInfo, account: account),
++            let destination = cache.getAbsoluteAmperfyPath(relFilePath: relative)
++      else { throw DownloadError.fileManagerError }
++      try cache.moveExcludedFromBackupItem(at: fileURL, to: destination, accountInfo: account)
++      artwork.relFilePath = relative
++      artwork.status = .CustomImage
++      do {
++        try companion.context.save()
++      } catch {
++        companion.context.rollback()
++        throw error
++      }
++    }
++  }
++
+   public var owners: [AbstractLibraryEntity] {
+     var returnOwners = [AbstractLibraryEntity]()
+     guard let ownersSet = managedObject.owners,
+           let ownersMO = ownersSet.allObjects as? [AbstractLibraryEntityMO]
+diff --git a/AmperfyKit/Storage/HomeSection.swift b/AmperfyKit/Storage/HomeSection.swift
+index 0f3416a986ef9878e36ef7e340905109d0631b90..f10722fe0d73522991bda8614df38b886ad2c99f 100644
+--- a/AmperfyKit/Storage/HomeSection.swift
++++ b/AmperfyKit/Storage/HomeSection.swift
+@@ -21,9 +21,9 @@
+
+ import Foundation
+
+ public enum HomeSection: Int, Sendable, CaseIterable, Codable {
+-  // add new section always at the end to keep the Int consitent
++  // Append new cases to preserve persisted raw values.
+   case lastTimePlayedPlaylists
+   case recentlyPlayedAlbums
+   case newestAlbums
+   case randomAlbums
+@@ -32,10 +32,13 @@ public enum HomeSection: Int, Sendable, CaseIterable, Codable {
+   case radios
+   case randomArtists
+   case randomGenres
+   case randomSongs
++  case favoriteAlbums
+
+-  static let defaultValue: [HomeSection] = [
++  static let defaultValue: [HomeSection] = [.favoriteAlbums] + previousDefaultValue
++
++  static let previousDefaultValue: [HomeSection] = [
+     .randomAlbums,
+     .recentlyPlayedAlbums,
+     .lastTimePlayedPlaylists,
+     .newestAlbums,
+@@ -52,8 +55,9 @@ public enum HomeSection: Int, Sendable, CaseIterable, Codable {
+     case .radios: return "Radios"
+     case .randomArtists: return "Random Artists"
+     case .randomGenres: return "Random Genres"
+     case .randomSongs: return "Random Songs"
++    case .favoriteAlbums: return "Favorite Albums"
+     }
+   }
+
+   public static func create(fromTitle: String) -> HomeSection? {
+@@ -71,7 +75,8 @@ public enum HomeSection: Int, Sendable, CaseIterable, Codable {
+     case .radios: return false
+     case .randomArtists: return true
+     case .randomGenres: return true
+     case .randomSongs: return true
++    case .favoriteAlbums: return false
+     }
+   }
+ }
+diff --git a/AmperfyKit/Storage/LibraryStorage.swift b/AmperfyKit/Storage/LibraryStorage.swift
+index 148ce1e0e31fa02c302696ecc721e32478da33b0..17e4d41446f2f65aabe81633e412d82ec2a18b0b 100755
+--- a/AmperfyKit/Storage/LibraryStorage.swift
++++ b/AmperfyKit/Storage/LibraryStorage.swift
+@@ -2200,8 +2200,27 @@ public class LibraryStorage: PlayableFileCachable {
+     let wrapped = found?.compactMap { Artist(managedObject: $0) }
+     return wrapped ?? [Artist]()
+   }
+
++  public func favoriteHomeAlbumsRequest(
++    for account: Account, onlyCached: Bool, limit: Int
++  ) -> NSFetchRequest<AlbumMO> {
++    let request: NSFetchRequest<AlbumMO> = AlbumMO.fetchRequest()
++    request.fetchLimit = max(1, limit)
++    request.sortDescriptors = [
++      NSSortDescriptor(
++        key: #keyPath(AlbumMO.name),
++        ascending: true,
++        selector: #selector(NSString.localizedStandardCompare)
++      ),
++      NSSortDescriptor(key: #keyPath(AlbumMO.id), ascending: true),
++    ]
++    request.predicate = getSearchAlbumsPredicate(
++      for: account, searchText: "", onlyCached: onlyCached, displayFilter: .favorites
++    )
++    return request
++  }
++
+   public func getSearchAlbumsPredicate(
+     for account: Account,
+     searchText: String,
+     onlyCached: Bool,
+diff --git a/AmperfyKit/Storage/Settings.swift b/AmperfyKit/Storage/Settings.swift
+index ea427fc9daf8d578648f770ec334cc1a6a7aa518..785941b9ab5c26930376f886c357e7f876499f9d 100644
+--- a/AmperfyKit/Storage/Settings.swift
++++ b/AmperfyKit/Storage/Settings.swift
+@@ -328,11 +328,21 @@ public struct AccountSetting: Sendable, Codable {
+   }
+
+   // ordered visible Home Sections
+   private var _homeSections: [HomeSection] = HomeSection.defaultValue
++  private var _hasCustomHomeSections: Bool?
+   public var homeSections: [HomeSection] {
+-    get { _homeSections }
+-    set { _homeSections = newValue }
++    get {
++      // Older versions persisted the default list even when Home was never edited.
++      if _hasCustomHomeSections == nil, _homeSections == HomeSection.previousDefaultValue {
++        return HomeSection.defaultValue
++      }
++      return _homeSections
++    }
++    set {
++      _homeSections = newValue
++      _hasCustomHomeSections = true
++    }
+   }
+
+   private var _initialSyncCompletionStatus: SyncCompletionStatus = .defaultValue
+   public var initialSyncCompletionStatus: SyncCompletionStatus {
+diff --git a/AmperfyKitTests/AmpertyKitTests.swift b/AmperfyKitTests/AmpertyKitTests.swift
+index cb3ad2195bc5d9f8f8d572e38004822515688eca..e5675cf3e719dc340485cb3aff503f629855f3fb 100644
+--- a/AmperfyKitTests/AmpertyKitTests.swift
++++ b/AmperfyKitTests/AmpertyKitTests.swift
+@@ -45,4 +45,52 @@ class AmperfyKitTests: XCTestCase {
+       // Put the code you want to measure the time of here.
+     }
+   }
+ }
++
++final class HomeSettingsTests: XCTestCase {
++  func testPersistedHomeSectionIdentifiers() throws {
++    let sections = try JSONDecoder().decode([HomeSection].self, from: Data(
++      "[0,1,2,3,4,5,6,7,8,9,10]".utf8
++    ))
++
++    XCTAssertEqual(sections, [
++      .lastTimePlayedPlaylists, .recentlyPlayedAlbums, .newestAlbums, .randomAlbums,
++      .newestPodcastEpisodes, .podcasts, .radios, .randomArtists, .randomGenres,
++      .randomSongs, .favoriteAlbums,
++    ])
++  }
++
++  func testNewAndPreviousDefaultHomeOrderStartWithFavoriteAlbums() throws {
++    let previousDefault: [HomeSection] = [
++      .randomAlbums, .recentlyPlayedAlbums, .lastTimePlayedPlaylists, .newestAlbums,
++    ]
++    let expected: [HomeSection] = [.favoriteAlbums] + previousDefault
++    XCTAssertEqual(AccountSetting().homeSections, expected)
++    XCTAssertEqual(try decodeLegacySettings(homeSections: previousDefault).homeSections, expected)
++  }
++
++  func testPreservesPreviouslySavedCustomOrderAndEmptyHome() throws {
++    let customOrder: [HomeSection] = [.newestAlbums, .recentlyPlayedAlbums]
++    XCTAssertEqual(try decodeLegacySettings(homeSections: customOrder).homeSections, customOrder)
++    XCTAssertEqual(try decodeLegacySettings(homeSections: []).homeSections, [])
++  }
++
++  func testExplicitlyHidingFavoriteAlbumsPersists() throws {
++    // Removing only the new default section produces the previous default list.
++    let order = AccountSetting().homeSections.filter { $0 != .favoriteAlbums }
++    var setting = AccountSetting()
++    setting.homeSections = order
++
++    let data = try JSONEncoder().encode(setting)
++    XCTAssertEqual(try JSONDecoder().decode(AccountSetting.self, from: data).homeSections, order)
++  }
++
++  private func decodeLegacySettings(homeSections: [HomeSection]) throws -> AccountSetting {
++    let data = try JSONEncoder().encode(AccountSetting())
++    var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
++    json["_homeSections"] = homeSections.map(\.rawValue)
++    json.removeValue(forKey: "_hasCustomHomeSections")
++    let legacyData = try JSONSerialization.data(withJSONObject: json)
++    return try JSONDecoder().decode(AccountSetting.self, from: legacyData)
++  }
++}
+diff --git a/AmperfyKitTests/Cases/API/Subsonic/SsRadioExampleParserTest.swift b/AmperfyKitTests/Cases/API/Subsonic/SsRadioExampleParserTest.swift
+index 63456584e975eb871e724def8f6e95194db84d20..73a62c02722399e4f2e5783dbb08aba07a3e435d 100644
+--- a/AmperfyKitTests/Cases/API/Subsonic/SsRadioExampleParserTest.swift
++++ b/AmperfyKitTests/Cases/API/Subsonic/SsRadioExampleParserTest.swift
+@@ -87,5 +87,134 @@ class SsRadioExampleParserTest: AbstractSsParserTest {
+     XCTAssertNil(radio.contentType)
+     XCTAssertEqual(radio.size, 0)
+     XCTAssertNil(radio.artwork)
+   }
++
++  func testRadioArtworkIsReusedReplacedAndCleared() throws {
++    XCTAssertTrue(parseRadioResponse(radioResponse(coverArt: "ir-first"), for: account))
++    let radio = try XCTUnwrap(library.getRadios(for: account).first)
++    let firstArtwork = try XCTUnwrap(radio.artwork)
++    firstArtwork.status = .CustomImage
++
++    XCTAssertTrue(parseRadioResponse(radioResponse(coverArt: "ir-first"), for: account))
++    XCTAssertEqual(radio.artwork?.managedObject, firstArtwork.managedObject)
++    XCTAssertEqual(radio.artwork?.status, .CustomImage)
++    XCTAssertEqual(library.getArtworks(for: account).count, 1)
++
++    XCTAssertTrue(parseRadioResponse(radioResponse(coverArt: "ir-second"), for: account))
++    XCTAssertEqual(radio.artwork?.id, "ir-second")
++    XCTAssertEqual(radio.artwork?.status, .NotChecked)
++    XCTAssertEqual(firstArtwork.id, "ir-first")
++
++    XCTAssertTrue(parseRadioResponse(radioResponse(coverArt: nil), for: account))
++    XCTAssertNil(radio.artwork)
++
++    for unusableCoverArt in ["  ", "../another-cover"] {
++      XCTAssertTrue(parseRadioResponse(radioResponse(coverArt: "ir-second"), for: account))
++      XCTAssertTrue(parseRadioResponse(radioResponse(coverArt: unusableCoverArt), for: account))
++      XCTAssertNil(radio.artwork)
++    }
++  }
++
++  func testLargeRadioCatalogIsIdempotentAndIsolatesChanges() throws {
++    func catalog(replaceFirst: Bool) -> String {
++      let stations = (0..<1406).map { i in
++        let image = (replaceFirst && i == 0) ? "ra-0-v2" : "ra-\(i)"
++        return #"<internetRadioStation id="\#(i)" name="Station \#(i)" streamUrl="https://example.invalid/radio" coverArt="\#(image)"/>"#
++      }.joined()
++      return #"<subsonic-response status="ok"><internetRadioStations>\#(stations)</internetRadioStations></subsonic-response>"#
++    }
++    XCTAssertTrue(parseRadioResponse(catalog(replaceFirst: false), for: account))
++    let original = library.getRadios(for: account)
++    XCTAssertEqual(original.count, 1406)
++    let byID = Dictionary(uniqueKeysWithValues: original.compactMap { radio in
++      radio.artwork.map { (radio.id, $0.managedObject.objectID) }
++    })
++    XCTAssertEqual(Set(byID.values).count, 1406)
++    XCTAssertTrue(parseRadioResponse(catalog(replaceFirst: true), for: account))
++    let refreshed = library.getRadios(for: account)
++    XCTAssertEqual(refreshed.count, 1406)
++    let changed = refreshed.filter { byID[$0.id] != $0.artwork?.managedObject.objectID }
++    XCTAssertEqual(changed.map(\.id), ["0"])
++    XCTAssertEqual(changed.first?.artwork?.id, "ra-0-v2")
++  }
++
++  func testRadioArtworkWithSameIDIsScopedToAccount() throws {
++    let firstAccount = library.getAccount(info: TestAccountInfo.create2())
++    let otherAccount = library.getAccount(info: AccountInfo(
++      serverHash: firstAccount.info.serverHash,
++      userHash: "other-user",
++      apiType: .subsonic
++    ))
++    let response = radioResponse(coverArt: "ir-shared")
++    XCTAssertTrue(parseRadioResponse(response, for: firstAccount))
++    XCTAssertTrue(parseRadioResponse(response, for: otherAccount))
++
++    let firstRadio = try XCTUnwrap(library.getRadios(for: firstAccount).first)
++    let otherRadio = try XCTUnwrap(library.getRadios(for: otherAccount).first)
++    let firstArtwork = try XCTUnwrap(firstRadio.artwork)
++    let otherArtwork = try XCTUnwrap(otherRadio.artwork)
++    XCTAssertNotEqual(firstArtwork.managedObject, otherArtwork.managedObject)
++    XCTAssertEqual(firstArtwork.account?.info, firstAccount.info)
++    XCTAssertEqual(otherArtwork.account?.info, otherAccount.info)
++
++    XCTAssertTrue(parseRadioResponse(radioResponse(coverArt: nil), for: otherAccount))
++    XCTAssertNil(otherRadio.artwork)
++    XCTAssertEqual(firstRadio.artwork?.managedObject, firstArtwork.managedObject)
++  }
++
++  func testUnconfirmedRadioResponsePreservesArtwork() throws {
++    XCTAssertTrue(parseRadioResponse(radioResponse(coverArt: "ir-first"), for: account))
++    let radio = try XCTUnwrap(library.getRadios(for: account).first)
++    let missingArtwork = radioResponse(coverArt: nil)
++    let failed = missingArtwork.replacingOccurrences(of: #"status="ok""#, with: #"status="failed""#)
++    let truncated = String(missingArtwork.dropLast("</subsonic-response>".count))
++    let missingList = #"<subsonic-response status="ok"/>"#
++    let unidentifiedStation = missingArtwork.replacingOccurrences(of: #" id="0""#, with: "")
++
++    let emptyID = missingArtwork.replacingOccurrences(of: #"id="0""#, with: #"id=" ""#)
++    let duplicate = missingArtwork.replacingOccurrences(
++      of: "</internetRadioStations>",
++      with: #"<internetRadioStation id="0"/></internetRadioStations>"#
++    )
++    for response in [failed, truncated, missingList, unidentifiedStation, emptyID, duplicate] {
++      XCTAssertFalse(parseRadioResponse(response, for: account))
++      XCTAssertEqual(radio.artwork?.id, "ir-first")
++    }
++  }
++
++  private func radioResponse(coverArt: String?) -> String {
++    let coverArtAttribute = coverArt.map { #" coverArt="\#($0)""# } ?? ""
++    return """
++    <subsonic-response status="ok">
++      <internetRadioStations>
++        <internetRadioStation id="0" name="Radio"\(coverArtAttribute)/>
++      </internetRadioStations>
++    </subsonic-response>
++    """
++  }
++
++  private func parseRadioResponse(_ response: String, for account: Account) -> Bool {
++    let data = Data(response.utf8)
++    let idDelegate = SsIDsParserDelegate(performanceMonitor: MOCK_PerformanceMonitor())
++    let idParser = XMLParser(data: data)
++    idParser.delegate = idDelegate
++    guard idParser.parse(), idParser.parserError == nil, idDelegate.error == nil else {
++      return false
++    }
++
++    let delegate = SsRadioParserDelegate(
++      performanceMonitor: MOCK_PerformanceMonitor(),
++      prefetch: library.getElements(account: account, prefetchIDs: idDelegate.prefetchIDs),
++      account: account,
++      library: library
++    )
++    let parser = XMLParser(data: data)
++    parser.delegate = delegate
++    guard parser.parse(), parser.parserError == nil, delegate.hasConfirmedRadioList else {
++      return false
++    }
++    delegate.performPostParseOperations()
++    library.saveContext()
++    return true
++  }
+ }
+diff --git a/AmperfyKitTests/Cases/Common/UtilitiesTest.swift b/AmperfyKitTests/Cases/Common/UtilitiesTest.swift
+index 3b6c039f066b44e8fb9912e97d5b20464f1ac9fa..51e01e24d7b5fbb30052bc4d9042c433391dbecd 100644
+--- a/AmperfyKitTests/Cases/Common/UtilitiesTest.swift
++++ b/AmperfyKitTests/Cases/Common/UtilitiesTest.swift
+@@ -22,8 +22,105 @@
+ @testable import AmperfyKit
+ import XCTest
+
+ class UtilitiesTest: XCTestCase {
++  func testOfflineHTTPCompletionRequiresCompletePayload() throws {
++    func result(
++      _ status: Int,
++      _ headers: [String: String] = [:],
++      bytes: Int64? = 80
++    ) throws -> DownloadError? {
++      let response = try XCTUnwrap(HTTPURLResponse(
++        url: URL(string: "https://example.invalid/audio")!,
++        statusCode: status,
++        httpVersion: "HTTP/1.1",
++        headerFields: headers
++      ))
++      return DownloadManager.fileError(response: response, bytes: bytes)
++    }
++    XCTAssertNil(try result(200))
++    XCTAssertNil(try result(200, ["Content-Length": "80"]))
++    XCTAssertEqual(try result(200, bytes: nil), .fileManagerError)
++    XCTAssertEqual(try result(200, bytes: 0), .emptyFile)
++    XCTAssertEqual(try result(204), .fetchFailed)
++    XCTAssertEqual(try result(403), .fetchFailed)
++    XCTAssertEqual(try result(503), .fetchFailed)
++    XCTAssertEqual(try result(200, ["Content-Type": "text/html;charset=UTF-8"]), .fetchFailed)
++    XCTAssertEqual(try result(200, ["Content-Length": "180"]), .fetchFailed)
++    XCTAssertNil(try result(200, ["Content-Encoding": "gzip", "Content-Length": "30"]))
++    XCTAssertEqual(try result(206, ["Content-Range": "bytes 0-79/120"]), .fetchFailed)
++    XCTAssertNil(try result(206, ["Content-Range": "bytes 64-79/80", "Content-Length": "16"]))
++    XCTAssertNil(try result(206, ["Content-Range": "bytes 0-79/80"]))
++    XCTAssertEqual(try result(206), .fetchFailed)
++    for value in ["80", "bad/80", "bytes 30-70/80", "bytes 80-79/80", "bytes 4-79/*"] {
++      XCTAssertEqual(try result(206, ["Content-Range": value]), .fetchFailed)
++    }
++    XCTAssertEqual(try result(
++      206, ["Content-Range": "bytes 64-79/80", "Content-Length": "15"]
++    ), .fetchFailed)
++    XCTAssertEqual(try result(
++      200, ["Content-Encoding": "identity", "Content-Length": "81"]
++    ), .fetchFailed)
++  }
++
++  func testCacheComponentsAreSingleFileNames() {
++    XCTAssertTrue(CacheFileManager.isCacheComponent("ir-01_ABC.123"))
++    for value in ["", " ", ".", "..", "a/b", "a\\b", "a%2fb", "a\0b"] {
++      XCTAssertFalse(CacheFileManager.isCacheComponent(value))
++    }
++  }
++
++  func testCacheSizeTracksSuccessfulWritesOnly() throws {
++    let cache = CacheFileManager.shared
++    let account = TestAccountInfo.create1()
++    let previous = cache.getPlayableCacheSize(for: account)
++    let dir = try XCTUnwrap(cache.getOrCreateAbsoluteSongsDirectory(for: account))
++    let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
++    let target = dir.appendingPathComponent(UUID().uuidString + ".ogg")
++    defer {
++      try? FileManager.default.removeItem(at: source)
++      if FileManager.default.fileExists(atPath: target.path) {
++        try? cache.removeItem(at: target, accountInfo: account)
++      }
++    }
++    for count in [40, 17, 81] {
++      try Data(repeating: 1, count: count).write(to: source)
++      try cache.moveExcludedFromBackupItem(at: source, to: target, accountInfo: account)
++      XCTAssertEqual(cache.getPlayableCacheSize(for: account), previous + Int64(count))
++      XCTAssertThrowsError(
++        try cache.moveExcludedFromBackupItem(at: source, to: target, accountInfo: account)
++      )
++      XCTAssertEqual(cache.getPlayableCacheSize(for: account), previous + Int64(count))
++    }
++    try cache.removeItem(at: target, accountInfo: account)
++    XCTAssertEqual(cache.getPlayableCacheSize(for: account), previous)
++    XCTAssertThrowsError(try cache.removeItem(at: target, accountInfo: account))
++    XCTAssertEqual(cache.getPlayableCacheSize(for: account), previous)
++  }
++
++  func testFailedFileReplacementPreservesPreviousBytes() throws {
++    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
++    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
++    defer { try? FileManager.default.removeItem(at: dir) }
++    let source = dir.appendingPathComponent("partial")
++    let target = dir.appendingPathComponent("cached")
++    let old = Data("previous".utf8)
++    let fresh = Data("replacement".utf8)
++    try old.write(to: target)
++    XCTAssertThrowsError(try CacheFileManager.commitTemporaryFile(from: source, to: target))
++    XCTAssertEqual(try Data(contentsOf: target), old)
++    try Data().write(to: source)
++    XCTAssertThrowsError(try CacheFileManager.commitTemporaryFile(from: source, to: target))
++    XCTAssertEqual(try Data(contentsOf: target), old)
++    try fresh.write(to: source)
++    XCTAssertThrowsError(try CacheFileManager.commitTemporaryFile(from: source, to: dir))
++    XCTAssertEqual(try Data(contentsOf: target), old)
++    XCTAssertEqual(try Data(contentsOf: source), fresh)
++    try CacheFileManager.commitTemporaryFile(from: source, to: target)
++    XCTAssertEqual(try Data(contentsOf: target), fresh)
++    XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
++  }
++
+   func testInt16Valid() {
+     XCTAssertTrue(Int16.isValid(value: Int(Int16.max)))
+     XCTAssertTrue(Int16.isValid(value: Int(Int16.min)))
+     XCTAssertTrue(Int16.isValid(value: Int(0)))
+diff --git a/AmperfyKitTests/Cases/Storage/ManagedObjects/AlbumTest.swift b/AmperfyKitTests/Cases/Storage/ManagedObjects/AlbumTest.swift
+index 2b18afec65ad0bae60d962fb2100d82390cd5f48..6193737ffd8ff9b8c5bf9664b821601f285b84bd 100644
+--- a/AmperfyKitTests/Cases/Storage/ManagedObjects/AlbumTest.swift
++++ b/AmperfyKitTests/Cases/Storage/ManagedObjects/AlbumTest.swift
+@@ -19,8 +19,9 @@
+ //  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ //
+
+ @testable import AmperfyKit
++import CoreData
+ import XCTest
+
+ @MainActor
+ class AlbumTest: XCTestCase {
+@@ -39,8 +40,68 @@ class AlbumTest: XCTestCase {
+   }
+
+   override func tearDown() {}
+
++  func testHomeFavoritesFollowAccountOrderCacheAndStarChanges() throws {
++    let context = try XCTUnwrap(testAlbum.managedObject.managedObjectContext)
++    func favorites(offline: Bool = false) throws -> [String] {
++      let request = library.favoriteHomeAlbumsRequest(
++        for: account, onlyCached: offline, limit: 2
++      )
++      XCTAssertEqual(request.fetchLimit, 2)
++      return try context.fetch(request).map(\.id)
++    }
++    for album in library.searchAlbums(
++      for: account, searchText: "", onlyCached: false, displayFilter: .favorites
++    ) {
++      album.isFavorite = false
++    }
++    let second = library.getAccount(info: TestAccountInfo.create2())
++    for name in ["Z", "B", "A"] {
++      let album = library.createAlbum(account: account)
++      album.name = name
++      album.id = name
++      album.isFavorite = true
++      let song = library.createSong(account: account)
++      song.id = "track-" + name
++      song.album = album
++      if name == "B" { song.relFilePath = URL(string: "test-track.mp3") }
++    }
++    let foreign = library.createAlbum(account: second)
++    foreign.name = "0-other-account"
++    foreign.id = "other"
++    foreign.isFavorite = true
++    try context.save()
++    XCTAssertEqual(try favorites(), ["A", "B"])
++    XCTAssertEqual(try favorites(offline: true), ["B"])
++    let album = try XCTUnwrap(library.getAlbum(for: account, id: "A", isDetailFaultResolution: true))
++    album.isFavorite = false
++    try context.save()
++    XCTAssertEqual(try favorites(), ["B", "Z"])
++  }
++
++  func testRepeatedAlbumDownloadsKeepFirstOccurrenceAndReuseQueue() async throws {
++    let songs = (0..<1739).map { index in
++      let song = library.createSong(account: account)
++      song.id = "track-\(index)"
++      song.album = testAlbum
++      return song
++    }
++    try cdHelper.persistentContainer.viewContext.save()
++    let infos = try songs.map { try XCTUnwrap($0.threadSafeInfo) }
++    let queue = DownloadRequestManager(
++      accountObjectId: account.managedObject.objectID,
++      storage: AsyncCoreDataAccessWrapper(persistentContainer: cdHelper.persistentContainer),
++      getDownloadDelegateCB: { MOCK_DownloadManagerDelegate() }
++    )
++    let first = await queue.add(downloadInfos: infos + infos.reversed())
++    XCTAssertEqual(first.map(\.info), infos)
++    XCTAssertEqual(Set(first.map(\.objectID)).count, 1739)
++    let retry = await queue.add(downloadInfos: infos + infos)
++    XCTAssertEqual(retry.map(\.objectID), first.map(\.objectID))
++    XCTAssertEqual(library.getDownloads(account: account, ids: Set(first.map(\.id))).count, 1739)
++  }
++
+   func testCreation() {
+     let album = library.createAlbum(account: account)
+     XCTAssertEqual(album.account?.serverHash, TestAccountInfo.test1ServerHash)
+     XCTAssertEqual(album.account?.userHash, TestAccountInfo.test1UserHash)
+diff --git a/AmperfyKitTests/Cases/Storage/ManagedObjects/ArtworkTest.swift b/AmperfyKitTests/Cases/Storage/ManagedObjects/ArtworkTest.swift
+index b995335854f78f2443f5514a3b5d05191d4b23e3..662dfdbea441d3f83380b0eb0fe475c63b1fd3b6 100644
+--- a/AmperfyKitTests/Cases/Storage/ManagedObjects/ArtworkTest.swift
++++ b/AmperfyKitTests/Cases/Storage/ManagedObjects/ArtworkTest.swift
+@@ -19,8 +19,10 @@
+ //  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ //
+
+ @testable import AmperfyKit
++import CoreData
++import UIKit
+ import XCTest
+
+ @MainActor
+ class ArtworkTest: XCTestCase {
+@@ -37,8 +39,49 @@ class ArtworkTest: XCTestCase {
+   }
+
+   override func tearDown() {}
+
++  func testArtworkCommitRejectsWrongAccountAndInvalidImageWithoutLosingCache() async throws {
++    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
++    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
++    defer { try? FileManager.default.removeItem(at: dir) }
++    testArtwork.id = "ir-" + UUID().uuidString
++    let context = cdHelper.persistentContainer.viewContext
++    try context.save()
++    let info = try XCTUnwrap(testArtwork.threadSafeInfo)
++    let storage = AsyncCoreDataAccessWrapper(persistentContainer: cdHelper.persistentContainer)
++    let source = dir.appendingPathComponent("source")
++    let bytes = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { renderer in
++      renderer.cgContext.setFillColor(UIColor.blue.cgColor)
++      renderer.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
++    }
++    try bytes.write(to: source)
++    let cache = CacheFileManager.shared
++    let audioSize = cache.getPlayableCacheSize(for: account.info)
++    do {
++      try await Artwork.storeDownload(
++        info, fileURL: source, account: TestAccountInfo.create2(), storage: storage
++      )
++      XCTFail("Accepted an image for a different account")
++    } catch { XCTAssertEqual(error as? DownloadError, .fileManagerError) }
++    XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
++    try await Artwork.storeDownload(info, fileURL: source, account: account.info, storage: storage)
++    context.refresh(testArtwork.managedObject, mergeChanges: false)
++    let path = URL(fileURLWithPath: try XCTUnwrap(testArtwork.imagePath))
++    defer { try? FileManager.default.removeItem(at: path) }
++    XCTAssertEqual(testArtwork.status, .CustomImage)
++    XCTAssertEqual(try Data(contentsOf: path), bytes)
++    XCTAssertEqual(cache.getPlayableCacheSize(for: account.info), audioSize)
++    try Data("invalid".utf8).write(to: source)
++    do {
++      try await Artwork.storeDownload(info, fileURL: source, account: account.info, storage: storage)
++      XCTFail("Accepted an invalid image")
++    } catch { XCTAssertEqual(error as? DownloadError, .fetchFailed) }
++    context.refresh(testArtwork.managedObject, mergeChanges: false)
++    XCTAssertEqual(testArtwork.imagePath, path.path)
++    XCTAssertEqual(try Data(contentsOf: path), bytes)
++  }
++
+   func testCreation() {
+     let artwork = library.createArtwork(account: account)
+     XCTAssertEqual(artwork.account?.serverHash, TestAccountInfo.test1ServerHash)
+     XCTAssertEqual(artwork.account?.userHash, TestAccountInfo.test1UserHash)
